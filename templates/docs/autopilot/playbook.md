@@ -161,7 +161,8 @@ no extra paths. A file that cannot be read or parsed, or whose `patterns`
 is not an array of RegExp sources, leaves `risk` unset — do not auto-merge.
 A path that misses both lists is **not** proof of low risk: before any merge, read the diff
 against the deny-list above. If the file list or a `*.sql` diff failed to
-load, `risk` is unset — do not auto-merge. If `autoMerge` is false only
+load, or a later page of files or review threads did not come back, `risk`
+or the thread count stays unset — do not auto-merge. If `autoMerge` is false only
 because that data was missing, and you have now read the diff, CI on
 **this** head is green, and unresolved threads are 0, you may merge. A
 deny-list hit means `needs_human` even when `autoMerge` is true.

@@ -6,6 +6,8 @@ import {
   classifyChangeRisk,
   decideChecker,
   interpretRiskPaths,
+  prPathsFromFilePages,
+  unresolvedThreadCount,
   isCiGreen,
   isLowRiskAutoMerge,
   REVIEW_UNATTEMPTED_GRACE_HOURS,
@@ -329,6 +331,75 @@ test("withoutSkippedPrs drops PRs the Checker cannot close", () => {
     withoutSkippedPrs(prs, [72, "66"]).map((p) => p.number),
     [81],
   );
+});
+
+test("destructive SQL split across added lines is high risk", () => {
+  assert.equal(
+    classifyChangeRisk({
+      paths: ["db/migrations/drop.sql"],
+      diff: "+++ b/db/migrations/drop.sql\n+DROP\n+TABLE customer_data;",
+    }),
+    "high",
+  );
+  assert.equal(
+    classifyChangeRisk({
+      paths: ["db/migrations/delete.sql"],
+      diff: "+++ b/db/migrations/delete.sql\n+DELETE\n+FROM customer_data;",
+    }),
+    "high",
+  );
+  assert.equal(
+    classifyChangeRisk({
+      paths: ["notes.md"],
+      diff: "+++ b/notes.md\n+DROP\n+TABLE customer_data;",
+    }),
+    "low",
+  );
+});
+
+test("a PR with no backlog task is still reviewed", () => {
+  const result = decideChecker({
+    paused: false,
+    openPRs: [
+      {
+        number: 12,
+        branch: "cursor/docs-report",
+        title: "Weekly autopilot report",
+        risk: "low",
+        ciGreen: true,
+        unresolvedThreads: 0,
+      },
+    ],
+    tasks: [{ id: "T-0001", status: "needs_human" }],
+    locks: {},
+    mainShaChanged: true,
+    dailyReportDue: true,
+    weeklyReportDue: false,
+    nowMs: NOW,
+  });
+  assert.equal(result.action, "REVIEW");
+  assert.equal(result.pr, 12);
+  assert.equal(result.autoMerge, true);
+});
+
+test("file and thread pages stay unknown when truncated", () => {
+  assert.deepEqual(
+    prPathsFromFilePages([[{ filename: "docs/a.md" }], [{ filename: "deploy/web/Dockerfile" }]]),
+    ["docs/a.md", "deploy/web/Dockerfile"],
+  );
+  assert.equal(prPathsFromFilePages([{ filename: "docs/a.md" }]), null);
+  assert.equal(
+    unresolvedThreadCount([
+      { nodes: [{ isResolved: true }], hasNextPage: true },
+      { nodes: [{ isResolved: false }], hasNextPage: false },
+    ]),
+    1,
+  );
+  assert.equal(
+    unresolvedThreadCount([{ nodes: [{ isResolved: true }], hasNextPage: true }]),
+    null,
+  );
+  assert.equal(isLowRiskAutoMerge({ risk: "low", ciGreen: true, unresolvedThreads: null }), false);
 });
 
 test("a broken risk-paths document is not an empty deny-list", () => {
