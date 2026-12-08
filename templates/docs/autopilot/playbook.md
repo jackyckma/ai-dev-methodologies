@@ -156,8 +156,10 @@ migrations (`CREATE … IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS` only).
 The dispatcher sets `risk` from paths plus added lines of `*.sql` files.
 The built-in path deny-list covers env files, `deploy/`, auth/oauth/credentials,
 secrets, billing/stripe, permissions, and smtp. A project adds its own entry
-points in `docs/autopilot/risk-paths.json` (`patterns`). A path that misses
-both lists is **not** proof of low risk: before any merge, read the diff
+points in `docs/autopilot/risk-paths.json` (`patterns`). A missing file adds
+no extra paths. A file that cannot be read or parsed, or whose `patterns`
+is not an array of RegExp sources, leaves `risk` unset — do not auto-merge.
+A path that misses both lists is **not** proof of low risk: before any merge, read the diff
 against the deny-list above. If the file list or a `*.sql` diff failed to
 load, `risk` is unset — do not auto-merge. If `autoMerge` is false only
 because that data was missing, and you have now read the diff, CI on

@@ -27,6 +27,7 @@ import {
   classifyChangeRisk,
   decideMaker,
   decideChecker,
+  interpretRiskPaths,
   isCiGreen,
   withoutSkippedPrs,
 } from "./dispatch-core.mjs";
@@ -48,6 +49,16 @@ async function loadJson(p, fallback) {
     return JSON.parse(await readFile(p, "utf8"));
   } catch {
     return fallback;
+  }
+}
+/** @param {{ required: boolean }} opts */
+async function readRiskPaths({ required }) {
+  try {
+    const text = await readFile(ap("risk-paths.json"), "utf8");
+    return interpretRiskPaths({ text, required });
+  } catch (err) {
+    if (err && err.code === "ENOENT") return interpretRiskPaths({ missing: true, required });
+    return { ok: false };
   }
 }
 async function exists(p) {
@@ -75,9 +86,9 @@ function sh(cmd) {
  * the dispatcher treats the PR as unassessed (review it) rather than broken.
  * `extraPatterns` come from docs/autopilot/risk-paths.json.
  * @param {Array<{number:number}>} prs
- * @param {string[]} extraPatterns
+ * @param {{ extraPatterns?: string[], classifyRisk?: boolean }} options
  */
-function enrichOpenPRs(prs, extraPatterns) {
+function enrichOpenPRs(prs, { extraPatterns = [], classifyRisk = true } = {}) {
   if (!prs.length) return prs;
   const slug = sh("gh repo view --json nameWithOwner --jq .nameWithOwner");
   const slash = slug.indexOf("/");
@@ -105,7 +116,9 @@ function enrichOpenPRs(prs, extraPatterns) {
     if (needsSqlDiff) diff = sh(`gh pr diff ${pr.number}`);
     // Missing file list, or a SQL PR whose diff did not come back: leave risk
     // unset so auto-merge cannot treat a destructive migration as low.
-    if (paths.length > 0 && !(needsSqlDiff && !diff.trim())) {
+    // A broken risk-paths.json must not be read as "no extra paths". Leave
+    // risk unset so auto-merge stays closed.
+    if (classifyRisk && paths.length > 0 && !(needsSqlDiff && !diff.trim())) {
       const risk = classifyChangeRisk({ paths, diff, extraPatterns });
       if (risk) next.risk = risk;
     }
@@ -205,9 +218,9 @@ if (laneArg === "maker") {
   // Checker auto-merges Maker task PRs + docs/report PRs, but NEVER Learner PRs:
   // Learner proposals change the loop's own governance and must be founder-gated,
   // so branches containing "learner" are excluded from the review/merge queue.
-  const riskDoc = await loadJson(ap("risk-paths.json"), {});
-  const extraPatterns = Array.isArray(riskDoc.patterns) ? riskDoc.patterns : [];
-  const requiredChecks = Array.isArray(riskDoc.required_checks) ? riskDoc.required_checks : [];
+  const riskConfig = await readRiskPaths({ required: false });
+  const extraPatterns = riskConfig.ok ? riskConfig.patterns : [];
+  const requiredChecks = riskConfig.ok ? riskConfig.requiredChecks : [];
   const raw = sh(
     `gh pr list --state open --json number,title,headRefName,isDraft,createdAt,mergeable,mergeStateStatus,statusCheckRollup --jq '[.[] | select((.headRefName | test("^cursor/")) and (.headRefName | test("learner") | not))] | sort_by(.createdAt)'`,
   );
@@ -228,7 +241,7 @@ if (laneArg === "maker") {
   }
   const skipDoc = await loadJson(ap("pr-skip.json"), { skip: [] });
   openPRs = withoutSkippedPrs(openPRs, skipDoc.skip);
-  openPRs = enrichOpenPRs(openPRs, extraPatterns);
+  openPRs = enrichOpenPRs(openPRs, { extraPatterns, classifyRisk: riskConfig.ok });
   // NOTE: if `gh pr list` itself fails (auth expiry, rate limit, network — any
   // reason), sh() swallows the error and `raw` is "", so `openPRs` stays [].
   // A transient list failure is not by itself an escalation. An in_review lock

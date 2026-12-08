@@ -5,6 +5,7 @@ import { test } from "node:test";
 import {
   classifyChangeRisk,
   decideChecker,
+  interpretRiskPaths,
   isCiGreen,
   isLowRiskAutoMerge,
   REVIEW_UNATTEMPTED_GRACE_HOURS,
@@ -328,6 +329,28 @@ test("withoutSkippedPrs drops PRs the Checker cannot close", () => {
     withoutSkippedPrs(prs, [72, "66"]).map((p) => p.number),
     [81],
   );
+});
+
+test("a broken risk-paths document is not an empty deny-list", () => {
+  const empty = interpretRiskPaths({ text: '{"patterns":[]}' });
+  assert.equal(empty.ok, true);
+  assert.deepEqual(empty.patterns, []);
+  assert.equal(interpretRiskPaths({ missing: true }).ok, true);
+  assert.deepEqual(interpretRiskPaths({ missing: true }).patterns, []);
+  assert.equal(interpretRiskPaths({ missing: true, required: true }).ok, false);
+  for (const text of [
+    "{",
+    "null",
+    "[]",
+    '{"patterns":"x"}',
+    '{"patterns":[1]}',
+    '{"patterns":[""]}',
+    '{"patterns":["("]}',
+    '{"patterns":[],"required_checks":"verify"}',
+  ]) {
+    assert.equal(interpretRiskPaths({ text }).ok, false, text);
+  }
+  assert.equal(isLowRiskAutoMerge({ ciGreen: true, unresolvedThreads: 0 }), false);
 });
 
 test("isCiGreen requires the default jobs, or the project's override", () => {
