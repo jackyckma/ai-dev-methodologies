@@ -143,6 +143,290 @@ export function findStaleLock(locks, tasksById, opts) {
 }
 
 /**
+ * Hours an in_review lock may age before the Checker has had a tick.
+ *
+ * Maker leases around 23:00 UTC and the next Checker commit lands around
+ * 06:00 UTC (~7h later). STALE_LOCK_HOURS defaults to 4, so the Checker's
+ * first look always used to look "stale" and returned FORCE_NEEDS_HUMAN
+ * ("REVIEW has been failing") without REVIEW ever running. 18h covers that
+ * gap plus a missed tick; multi-day locks still escalate.
+ */
+export const REVIEW_UNATTEMPTED_GRACE_HOURS = 18;
+
+/**
+ * Project-agnostic deny-list. A repo adds its own entry points via
+ * `extraPatterns` (loaded from `docs/autopilot/risk-paths.json` by the caller).
+ * Do not put application paths in this list.
+ */
+export const GENERIC_HIGH_RISK_PATH = [
+  /(^|\/)\.env($|\.)/,
+  /(^|\/)deploy\//,
+  /(^|\/)lane-auth\//,
+  /(^|\/)lane-oauth\//,
+  /(^|\/)lane-credentials\//,
+  /credential/i,
+  /secret/i,
+  /\bsmtp\b/i,
+  /billing/i,
+  /stripe/i,
+  /(^|\/)auth\.ts$/,
+  /auth-fail/,
+  /permission/i,
+];
+
+const DESTRUCTIVE_SQL = /\b(?:DROP\s+(?:TABLE|COLUMN|INDEX|SCHEMA|DATABASE)|TRUNCATE\s+|DELETE\s+FROM)\b/i;
+
+/**
+ * Parse `docs/autopilot/risk-paths.json`.
+ *
+ * A missing file is an empty extension unless `required` is set. That flag is
+ * for a project whose own deny-list lives only in the file. Invalid JSON, a
+ * non-object document, or `patterns` that is not an array of non-empty,
+ * compilable RegExp sources is not an empty list: `ok: false` means the
+ * caller must leave PR risk unset so auto-merge cannot widen.
+ *
+ * @param {{ missing?: boolean, text?: string, required?: boolean }} input
+ * @returns {{ ok: true, patterns: string[], requiredChecks: string[] } | { ok: false }}
+ */
+export function interpretRiskPaths({ missing = false, text = "", required = false } = {}) {
+  if (missing) {
+    return required ? { ok: false } : { ok: true, patterns: [], requiredChecks: [] };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(String(text));
+  } catch {
+    return { ok: false };
+  }
+  if (doc == null || typeof doc !== "object" || Array.isArray(doc)) return { ok: false };
+  if (!Array.isArray(doc.patterns)) return { ok: false };
+  for (const item of doc.patterns) {
+    if (typeof item !== "string" || item.trim() === "") return { ok: false };
+    try {
+      RegExp(item);
+    } catch {
+      return { ok: false };
+    }
+  }
+  if (doc.required_checks != null && !Array.isArray(doc.required_checks)) return { ok: false };
+  const requiredChecks = [];
+  for (const name of doc.required_checks ?? []) {
+    if (typeof name !== "string" || name.trim() === "") return { ok: false };
+    requiredChecks.push(name);
+  }
+  return { ok: true, patterns: doc.patterns, requiredChecks };
+}
+
+/**
+ * Compile project-supplied RegExp sources. Throws on an invalid pattern so
+ * the caller can fail closed (treat the change as high risk).
+ * @param {Array<string|RegExp>|null|undefined} extraPatterns
+ * @returns {RegExp[]}
+ */
+export function compileExtraHighRiskPatterns(extraPatterns) {
+  if (extraPatterns == null) return [];
+  if (!Array.isArray(extraPatterns)) {
+    throw new TypeError("extraPatterns must be an array");
+  }
+  const compiled = [];
+  for (const item of extraPatterns) {
+    if (item instanceof RegExp) {
+      compiled.push(item);
+      continue;
+    }
+    if (typeof item !== "string") continue;
+    const source = item.trim();
+    if (!source) continue;
+    compiled.push(new RegExp(source));
+  }
+  return compiled;
+}
+
+/**
+ * Founder rule (2026-12-08): not low risk = destructive DB migration or data
+ * deletion, auth/permission/credential/secret handling, money or outbound
+ * messages in the founder's name, production config/env, deleting
+ * repos/resources. Docs, tests, internal code, and additive migrations are
+ * low risk. `diff` is only consulted for added lines of `*.sql` files so a
+ * test that mentions DROP as a forbidden pattern does not flip the result.
+ * A `*.sql` path with no diff is unassessed (`null`) — an empty patch is not
+ * evidence that the migration is additive. An invalid `extraPatterns` entry
+ * is high risk: a broken project deny-list must not widen auto-merge.
+ *
+ * @param {{ paths?: string[], diff?: string, extraPatterns?: Array<string|RegExp> }} change
+ * @returns {"low"|"high"|null}
+ */
+export function classifyChangeRisk({ paths = [], diff = "", extraPatterns = [] } = {}) {
+  let patterns;
+  try {
+    patterns = [...GENERIC_HIGH_RISK_PATH, ...compileExtraHighRiskPatterns(extraPatterns)];
+  } catch {
+    return "high";
+  }
+  if (paths.some((p) => patterns.some((re) => re.test(String(p))))) return "high";
+  if (paths.some((p) => String(p).endsWith(".sql")) && !String(diff).trim()) return null;
+  if (sqlDiffIsDestructive(diff)) return "high";
+  return "low";
+}
+
+function sqlDiffIsDestructive(diff) {
+  if (!diff) return false;
+  let inSql = false;
+  let added = [];
+  const flush = () => {
+    const hit = inSql && added.length > 0 && DESTRUCTIVE_SQL.test(added.join("\n"));
+    added = [];
+    return hit;
+  };
+  for (const line of String(diff).split("\n")) {
+    if (line.startsWith("+++ ")) {
+      if (flush()) return true;
+      inSql = /\.sql(?:\s|$)/.test(line);
+      continue;
+    }
+    if (!inSql || !line.startsWith("+") || line.startsWith("+++")) continue;
+    added.push(line.slice(1));
+  }
+  return flush();
+}
+
+/**
+ * Flatten `gh api --paginate --slurp` pages of pull-file objects.
+ * Null means the payload is not a complete page list.
+ * @param {unknown} pages
+ * @returns {string[]|null}
+ */
+export function prPathsFromFilePages(pages) {
+  if (!Array.isArray(pages)) return null;
+  const paths = [];
+  for (const page of pages) {
+    if (!Array.isArray(page)) return null;
+    for (const file of page) {
+      if (!file || typeof file.filename !== "string" || file.filename === "") return null;
+      paths.push(file.filename);
+    }
+  }
+  return paths;
+}
+
+/**
+ * Count unresolved review threads across GraphQL pages.
+ * Every page before the last must have a next page, and the last must not.
+ * A truncated series is unknown (`null`), not zero.
+ * @param {Array<{ nodes?: unknown, hasNextPage?: boolean }>|null|undefined} pages
+ * @returns {number|null}
+ */
+export function unresolvedThreadCount(pages) {
+  if (!Array.isArray(pages) || pages.length === 0) return null;
+  let unresolved = 0;
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i];
+    if (!page || !Array.isArray(page.nodes) || typeof page.hasNextPage !== "boolean") return null;
+    const last = i === pages.length - 1;
+    if (last ? page.hasNextPage : !page.hasNextPage) return null;
+    for (const node of page.nodes) {
+      if (!node || typeof node.isResolved !== "boolean") return null;
+      if (!node.isResolved) unresolved += 1;
+    }
+  }
+  return unresolved;
+}
+
+const BAD_CHECK_CONCLUSIONS = new Set([
+  "FAILURE",
+  "CANCELLED",
+  "TIMED_OUT",
+  "STARTUP_FAILURE",
+  "STALE",
+]);
+
+/** Check names that must be SUCCESS when a project does not override them. */
+export const DEFAULT_REQUIRED_CHECKS = ["verify", "e2e-tier-a"];
+
+/**
+ * CI is green only when every required job succeeded and nothing else failed
+ * or is still running. Missing rollup is not green. An empty override uses
+ * {@link DEFAULT_REQUIRED_CHECKS}.
+ * @param {Array<{name?: string, status?: string, conclusion?: string|null}>|null|undefined} checks
+ * @param {string[]|null|undefined} [requiredChecks]
+ */
+export function isCiGreen(checks, requiredChecks = DEFAULT_REQUIRED_CHECKS) {
+  if (!Array.isArray(checks) || checks.length === 0) return false;
+  const named = Array.isArray(requiredChecks)
+    ? requiredChecks.filter((name) => typeof name === "string" && name.trim())
+    : [];
+  const required = named.length > 0 ? named : DEFAULT_REQUIRED_CHECKS;
+  for (const name of required) {
+    const job = checks.find((c) => c?.name === name);
+    if (job?.conclusion !== "SUCCESS") return false;
+  }
+  for (const check of checks) {
+    if (!check) continue;
+    if (check.status && check.status !== "COMPLETED") return false;
+    if (check.conclusion && BAD_CHECK_CONCLUSIONS.has(check.conclusion)) return false;
+  }
+  return true;
+}
+
+/**
+ * Low-risk + required CI jobs green + zero unresolved review threads (bots count).
+ * Unknown risk, unknown CI, or unknown thread count is not eligible.
+ * @param {{ risk?: string, ciGreen?: boolean, unresolvedThreads?: number|null }|null|undefined} pr
+ */
+export function isLowRiskAutoMerge(pr) {
+  if (!pr) return false;
+  if (pr.risk !== "low") return false;
+  if (pr.ciGreen !== true) return false;
+  if (pr.unresolvedThreads == null || pr.unresolvedThreads !== 0) return false;
+  return true;
+}
+
+/** Conflicting or not-yet-computed mergeability. A merge commit may still take BEHIND. */
+export function needsBranchUpdate(pr) {
+  if (!pr) return false;
+  if (pr.mergeable === "CONFLICTING") return true;
+  const state = pr.mergeStateStatus;
+  return state === "DIRTY" || state === "UNKNOWN" || state === "CONFLICTING";
+}
+
+/**
+ * Whether a stale in_review lock should become FORCE_NEEDS_HUMAN.
+ * Low-risk CI-green PRs never escalate (the Checker rebases and merges).
+ * Known high-risk escalates. Unassessed locks get one grace window so the
+ * first Checker tick can REVIEW. Genuinely broken work escalates once a
+ * review attempt was recorded, or once the grace window has passed.
+ *
+ * @param {{ ageHours: number, staleHours?: number, reviewAttempts?: number, pr?: { risk?: string, ciGreen?: boolean, unresolvedThreads?: number|null }|null }} args
+ */
+export function shouldEscalateStaleReview({ ageHours, staleHours = 4, reviewAttempts = 0, pr = null }) {
+  if (!(ageHours >= staleHours)) return false;
+  if (isLowRiskAutoMerge(pr)) return false;
+  if (pr?.risk === "high") return true;
+  const attempts = reviewAttempts ?? 0;
+  const broken = pr?.ciGreen === false || (pr?.unresolvedThreads ?? 0) > 0;
+  if (broken && attempts >= 1) return true;
+  if (attempts < 1 && ageHours < REVIEW_UNATTEMPTED_GRACE_HOURS) return false;
+  if (attempts >= 1) return true;
+  return ageHours >= REVIEW_UNATTEMPTED_GRACE_HOURS;
+}
+
+/** Drop PRs the Checker cannot close (gh 403) so CLOSE_STALE does not stall the lane. */
+export function withoutSkippedPrs(prs, skipIds) {
+  const skip = new Set((skipIds ?? []).map((n) => Number(n)).filter((n) => Number.isInteger(n)));
+  return (prs ?? []).filter((pr) => !skip.has(Number(pr.number)));
+}
+
+function findOpenPrForTask(openPRs, taskId, prNumber) {
+  const list = Array.isArray(openPRs) ? openPRs : [];
+  if (prNumber != null) {
+    const byNumber = list.find((p) => parsePrNumber(p.number) === prNumber);
+    if (byNumber) return byNumber;
+  }
+  if (!taskId) return null;
+  return list.find((p) => extractAutopilotTaskId(p.title) === taskId) ?? null;
+}
+
+/**
  * Decide the single Maker action for this tick.
  * @param {{
  *   paused:boolean,
@@ -222,7 +506,7 @@ export function decideMaker(state) {
  *   pauseBy?: string|null,
  *   openPRs:OpenPR[],
  *   tasks?: Task[],
- *   locks?: Record<string, { since?: string, pr?: number|string|null }>,
+ *   locks?: Record<string, { since?: string, pr?: number|string|null, reviewAttempts?: number, branch?: string|null }>,
  *   mainShaChanged:boolean,
  *   dailyReportDue:boolean,
  *   weeklyReportDue:boolean,
@@ -245,21 +529,49 @@ export function decideChecker(state) {
   const tasksById = new Map((state.tasks ?? []).map((t) => [t.id, t]));
   const staleOpts = { nowMs: state.nowMs ?? Date.now(), staleHours: state.staleLockHours };
 
-  // Checked first, ahead of picking a PR to review: if the head-of-queue PR's
-  // REVIEW keeps failing before it can bounce itself, everything behind it in
-  // the FIFO queue is blocked too — a silent head-of-line stall. Escalate and
-  // let the PR-picking logic below skip it from here on (never merge on
-  // failure, so the PR itself is left open, untouched, for manual inspection).
-  const staleReview = findStaleLock(state.locks ?? {}, tasksById, { ...staleOpts, statusMatch: "in_review" });
+  // Checked first, ahead of picking a PR to review. A lock older than
+  // staleHours is NOT proof that REVIEW failed: `since` is the Maker lease,
+  // and the Checker often does not tick until ~7h later. Escalate only for
+  // high-risk work, a recorded review that still did not finish, or a lock
+  // that outlived REVIEW_UNATTEMPTED_GRACE_HOURS. Low-risk CI-green PRs fall
+  // through to REVIEW (rebase + merge) instead.
+  const locks = state.locks ?? {};
+  const staleReview = findStaleLock(locks, tasksById, { ...staleOpts, statusMatch: "in_review" });
   if (staleReview) {
-    return {
-      lane,
-      action: "FORCE_NEEDS_HUMAN",
-      taskId: staleReview.taskId,
-      pr: staleReview.pr,
-      ageHours: staleReview.ageHours,
-      reason: `lock held ${staleReview.ageHours.toFixed(1)}h with task still in_review — REVIEW has been failing before it can bounce itself. Escalating; PR stays open and unmerged for manual inspection.`,
-    };
+    const stalePr = findOpenPrForTask(state.openPRs, staleReview.taskId, staleReview.pr);
+    const reviewAttempts = locks[staleReview.taskId]?.reviewAttempts ?? 0;
+    if (
+      shouldEscalateStaleReview({
+        ageHours: staleReview.ageHours,
+        staleHours: staleOpts.staleHours ?? 4,
+        reviewAttempts,
+        pr: stalePr,
+      })
+    ) {
+      return {
+        lane,
+        action: "FORCE_NEEDS_HUMAN",
+        taskId: staleReview.taskId,
+        pr: staleReview.pr,
+        ageHours: staleReview.ageHours,
+        reason: `lock held ${staleReview.ageHours.toFixed(1)}h with task still in_review — not a low-risk CI-green PR, and REVIEW did not clear it. Escalating; PR stays open and unmerged for manual inspection.`,
+      };
+    }
+    // gh pr list failed or the PR is outside the cursor/ filter, but the lease
+    // still names it. Review that PR instead of falling through to watchdog.
+    if (!stalePr && staleReview.pr != null) {
+      const branch = locks[staleReview.taskId]?.branch ?? null;
+      return {
+        lane,
+        action: "REVIEW",
+        pr: staleReview.pr,
+        branch,
+        taskId: staleReview.taskId,
+        autoMerge: false,
+        rebase: false,
+        reason: `lock held ${staleReview.ageHours.toFixed(1)}h with task still in_review, but REVIEW has not been attempted yet — review before escalating`,
+      };
+    }
   }
 
   // Checker also catches a MAKER-side stall (lock still in_progress), not
@@ -289,10 +601,19 @@ export function decideChecker(state) {
     // or a previous one) has nothing left for this lane to do automatically —
     // skip it so later PRs in the queue still get a turn, rather than the
     // FIFO order re-picking the same stuck PR forever.
+    // A PR with no backlog row (docs and report PRs have no T-xxxx) stays
+    // reviewable. Status limits apply only once a task is known.
+    // needs_human is already escalated. in_progress belongs to Maker.
+    // ready + a low-risk green PR is finished work whose status was bounced
+    // by mistake (merge it). ready + anything else waits for Maker, so a
+    // bounced high-risk PR is not immediately escalated again.
     const actionable = state.openPRs.filter((pr) => {
       const taskId = extractAutopilotTaskId(pr.title);
       const task = taskId ? tasksById.get(taskId) : null;
-      return task?.status !== "needs_human";
+      if (!task) return true;
+      if (task.status === "needs_human" || task.status === "in_progress") return false;
+      if (task.status === "done" || task.status === "in_review") return true;
+      return task.status === "ready" && isLowRiskAutoMerge(pr);
     });
 
     // Drain duplicates/superseded PRs before spending a tick on verify-all (L-008).
@@ -311,12 +632,19 @@ export function decideChecker(state) {
 
     const pr = actionable[0]; // oldest first (caller sorts)
     if (pr) {
+      const autoMerge = isLowRiskAutoMerge(pr);
       return {
         lane,
         action: "REVIEW",
         pr: pr.number,
         branch: pr.branch,
-        reason: "open autopilot PR awaiting review",
+        autoMerge,
+        rebase: autoMerge && needsBranchUpdate(pr),
+        reason: autoMerge
+          ? needsBranchUpdate(pr)
+            ? "low-risk, CI-green, no unresolved threads — update the branch, then merge only after the required checks are SUCCESS on the new head; do not escalate"
+            : "low-risk, CI-green, no unresolved review threads — merge this head; do not escalate"
+          : "open autopilot PR awaiting review",
       };
     }
     // Every open PR's task is already needs_human — nothing actionable here;

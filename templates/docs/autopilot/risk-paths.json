@@ -1,0 +1,5 @@
+{
+  "_doc": "Optional Checker auto-merge extensions. Class project: sync never writes this file. patterns are JavaScript RegExp sources (no slashes, no flags) matched against PR paths and added to the built-in deny-list (env, deploy, auth/oauth/credentials/secret, billing/stripe, permission, smtp). required_checks are GitHub check names that must be SUCCESS. An empty or omitted list uses verify and e2e-tier-a. A missing file is the same as empty patterns and the default checks. A file that exists but cannot be parsed, or whose patterns are not an array of compilable RegExp sources, is not empty: the dispatcher leaves risk unset and does not auto-merge.",
+  "patterns": [],
+  "required_checks": []
+}

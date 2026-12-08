@@ -129,7 +129,9 @@ docs/autopilot/backlog.json
 docs/autopilot/decisions.json
 docs/autopilot/lessons.md
 docs/autopilot/planner-preferences.md
+docs/autopilot/pr-skip.json
 docs/autopilot/project-hooks.json
+docs/autopilot/risk-paths.json
 docs/autopilot/roadmap.json
 docs/errors-and-learnings.md
 docs/product-*.md
@@ -138,7 +140,7 @@ docs/traceability-index.md
 packages/**/INTERFACE.md
 ```
 
-`project-hooks.json` keeps the project's `prod_smoke_cmd` and hub opt-in. Sync does not merge new keys into it. `backlog.json`, `roadmap.json`, and `decisions.json` are live project data.
+`project-hooks.json` keeps the project's `prod_smoke_cmd` and hub opt-in. Sync does not merge new keys into it. `pr-skip.json` is the Checker's list of PR numbers it must not queue (typically `gh pr close` returned 403). `risk-paths.json` adds project path patterns and optional CI check names on top of the built-in deny-list. Sync does not copy or merge either file. A missing `risk-paths.json` is safe: no extra patterns and the default check names (`verify`, `e2e-tier-a`). A file that is present but unreadable or invalid leaves risk unset, so the Checker does not auto-merge. A missing `pr-skip.json` is an empty skip list. `backlog.json`, `roadmap.json`, and `decisions.json` are live project data.
 
 ### ignore
 

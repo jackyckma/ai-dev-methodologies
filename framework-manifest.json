@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "framework_version": "1.9.0",
+  "framework_version": "1.10.0",
   "entries": [
     {
       "source": "templates/.agents/README.md",
@@ -242,10 +242,22 @@
       "note": "Adoption lists this as safe to replace. Projects cherry-pick and edit it. Class merge."
     },
     {
+      "source": "templates/docs/autopilot/pr-skip.json",
+      "dest": "docs/autopilot/pr-skip.json",
+      "class": "project",
+      "note": "Live list of PRs the Checker token cannot close. Sync never writes it. A missing file is an empty skip list."
+    },
+    {
       "source": "templates/docs/autopilot/project-hooks.json",
       "dest": "docs/autopilot/project-hooks.json",
       "class": "project",
       "note": "Adoption says merge new keys by hand. 1.9.0 does not auto-merge JSON. Class project."
+    },
+    {
+      "source": "templates/docs/autopilot/risk-paths.json",
+      "dest": "docs/autopilot/risk-paths.json",
+      "class": "project",
+      "note": "Per-project high-risk path patterns and optional required CI check names. Sync never writes it. A missing file uses the built-in deny-list only."
     },
     {
       "source": "templates/docs/autopilot/report.example.json",
