@@ -87,6 +87,8 @@ scaffolds + playbook/automations/README** as framework-owned; treat
 |------|---------|
 | `scripts/agent-verify.sh` | L0/L1 — preferred default for `verify-all.mjs` |
 | `docs/autopilot/project-hooks.md` | Optional: prod smoke command, PR branch prefix |
+| `docs/autopilot/risk-paths.json` | Optional extra high-risk path patterns and CI check names |
+| `docs/autopilot/pr-skip.json` | PR numbers the Checker token cannot close |
 | Feature-flag convention | New user-facing work ships behind a flag, default **off** |
 
 ### 3.3 Cursor UI (manual — cannot be automated by this repo)

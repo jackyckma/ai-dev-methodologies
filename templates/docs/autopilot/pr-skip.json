@@ -1,0 +1,5 @@
+{
+  "_doc": "PR numbers the Checker must not queue. Use this when gh pr close returns 403 and the PR is superseded or is not an autopilot task. Do not list a PR here to dodge review of live work. Class project: sync never writes this file. A missing file is an empty skip list.",
+  "skip": [],
+  "reasons": {}
+}

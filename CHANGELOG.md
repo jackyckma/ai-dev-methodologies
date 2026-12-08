@@ -6,6 +6,39 @@ Format based on [Keep a Changelog](https://keepachangelog.com/). Version follows
 
 **Maintainers:** see [CHANGELOG-GUIDE.md](CHANGELOG-GUIDE.md) for release checklist and entry template. From 1.9.0, also see [docs/release-checklist.md](docs/release-checklist.md).
 
+## [1.10.0] - 2026-12-08
+
+Checker no longer treats a Maker lease older than `STALE_LOCK_HOURS` as a failed REVIEW. An unreviewed `in_review` lock gets an 18-hour grace. A low-risk PR with green CI and no unresolved review threads is `REVIEW` with `autoMerge`, including when the lock is older than that. High-risk work, and a `*.sql` change whose diff did not load, is not auto-merged. A `ready` PR that is not low-risk and CI-green is left for Maker. Harvested from orbita PR #95 (`f9f3f8a`, follow-up `d11e393`). This release does not sync other project repos.
+
+### Added
+
+- `templates/docs/autopilot/risk-paths.json` — per-project extra high-risk path patterns and optional `required_checks`. **no action** on sync (class project). Bootstrap writes it for a new repo. A missing file means the built-in deny-list only, and CI green means `verify` plus `e2e-tier-a`.
+- `templates/docs/autopilot/pr-skip.json` — empty skip list for PRs the Checker token cannot close (`gh pr close` 403). **no action** on sync (class project). A missing file is an empty list.
+- `scripts/__tests__/dispatch-core.test.mjs` — grace, auto-merge, deny-list, and project pattern extension. **no action** (not copied into projects).
+
+### Changed
+
+- `templates/scripts/autopilot/dispatch-core.mjs` — 18h grace, `shouldEscalateStaleReview`, low-risk auto-merge, `classifyChangeRisk` (built-in deny-list plus `extraPatterns`; destructive SQL; unassessed SQL when the diff is missing), `withoutSkippedPrs`, and ready high-risk PRs are not escalated. The built-in path list stays project-agnostic (env, deploy, auth/oauth/credentials/secret, billing/stripe, permission, smtp). **auto: overwrite** when the project copy matches a known baseline, including the 1.8.0 / 1.9.0 bytes and the 1.8.0-fleet comment-only hash. **manual merge** when the project has already edited the file.
+- `templates/scripts/autopilot/decide-next-action.mjs` — passes CI state, path risk (including `risk-paths.json`), and unresolved-thread count into the dispatcher, and drops PRs listed in `pr-skip.json`. Keeps the 1.5 scaffold preflight. **auto: overwrite** when the file matches a known baseline. **manual merge** when the project copy has local edits.
+- `templates/docs/autopilot/playbook.md` — low-risk definition and the REVIEW / FORCE_NEEDS_HUMAN / CLOSE_STALE steps. §0 stop conditions stay. **auto: overwrite** when the file matches a known baseline. **manual merge** when the project has edited it.
+- `templates/docs/autopilot/README.md` — file table and the green-merge guardrail. **auto: overwrite** when unmodified relative to a baseline; **manual merge** otherwise.
+- `templates/docs/autopilot/project-hooks.json` — note points at `risk-paths.json`. **no action** (class project; sync does not merge new keys).
+- `instructions/framework-adoption.md` — §2 lists `pr-skip.json` and `risk-paths.json` as project-owned. **auto: overwrite** if the project file matches a known baseline; **manual merge** if it does not.
+- `instructions/cursor-autopilot.md` — hook table names the two new files. **auto: overwrite** / **manual merge** by the same rule.
+- `scripts/bootstrap-project.sh` — `--force` does not overwrite `pr-skip.json` or `risk-paths.json` unless `--reset-project-state` is also passed. **no action** for projects that do not re-run bootstrap.
+- `VERSION` → 1.10.0, `framework-manifest.json` `framework_version`, `README.md`, `METHODOLOGIES.md`, root `AGENTS.md`. **no action** (not copied as the live project version pin; the next `framework-sync --apply` rewrites the project lock).
+
+### Migration
+
+1. From a checkout of this repo, dry-run `node scripts/framework-sync.mjs --project <project>` when that project is ready. Do not sync the fleet from this release.
+2. An unmodified `dispatch-core.mjs` is replaced. If the project already edited it (orbita's copy of the #95 fix, before this split), hand-merge so application paths move into `docs/autopilot/risk-paths.json` and the script matches this template.
+3. Hand-merge `playbook.md` and `decide-next-action.mjs` when the project has local edits. Keep §0 stop conditions.
+4. Add `docs/autopilot/risk-paths.json` only for paths the built-in deny-list misses. Add `docs/autopilot/pr-skip.json` only when `gh pr close` returns 403.
+
+### Notify text
+
+> Methodology updated to **v1.10.0**. Checker: 18-hour grace before escalating an unreviewed in_review lock; low-risk CI-green PRs with no unresolved threads auto-merge. Project-specific high-risk paths go in `docs/autopilot/risk-paths.json` (sync will not overwrite it). On your next sync, an unmodified `dispatch-core.mjs` is replaced. Hand-merge `playbook.md` and `decide-next-action.mjs` if you have local edits. This release does not sync other repos for you.
+
 ## [1.9.0] - 2026-10-01
 
 Measurement, sync tooling, and version hygiene. No methodology wording changes and no change to the behaviour of `scripts/autopilot/*.mjs` or `docs/autopilot/playbook.md`. There is no automatic 3-way merge. Project impact uses three labels: **auto: overwrite** (a missing overwrite-class file is copied, or an unmodified baseline copy is replaced), **manual merge** (the project file is left in place and a patch is written under `.framework-sync/`), **no action** (the file is not applied to project repos, or sync will not touch it).

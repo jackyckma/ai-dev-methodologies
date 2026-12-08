@@ -23,6 +23,8 @@ PROJECT_STATE_PATHS=(
   "docs/autopilot/locks.json"
   "docs/autopilot/pause-state.json"
   "docs/autopilot/project-hooks.json"
+  "docs/autopilot/pr-skip.json"
+  "docs/autopilot/risk-paths.json"
   "docs/autopilot/watchdog-state.json"
   ".agents/METHODOLOGY.lock"
 )

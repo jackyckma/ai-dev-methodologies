@@ -24,7 +24,7 @@ Dispatcher: `node scripts/autopilot/decide-next-action.mjs --lane maker|checker`
 
 ## Guardrails
 
-- Green-only merge via `verify-all.mjs`.
+- Green-only merge. A low-risk PR whose required CI checks are already green merges without a local `verify-all`; everything else still runs `verify-all.mjs`.
 - Lease tasks on **main** before branching.
 - Never `git add -A`.
 - New user-facing features behind flags (default off); automations do not flip prod flags.
@@ -51,5 +51,7 @@ Dispatcher: `node scripts/autopilot/decide-next-action.mjs --lane maker|checker`
 | `decisions.json` | Batched decisions + SLA |
 | `locks.json` / `pause-state.json` | Leases / kill-switch |
 | `project-hooks.json` | Prod smoke command (optional) |
+| `risk-paths.json` | Extra high-risk path patterns and CI check names (optional) |
+| `pr-skip.json` | PR numbers the Checker token cannot close |
 | `planner-preferences.md` | Decision-bias notes |
 | `reports/` | Daily/weekly output |
